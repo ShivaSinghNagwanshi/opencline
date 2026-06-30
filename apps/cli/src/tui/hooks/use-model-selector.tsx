@@ -278,12 +278,14 @@ export function useModelSelector(opts: {
 
 			let modelOptions = buildModelOptions(
 				config.knownModels as Record<string, Llms.ModelInfo>,
+				config.providerId,
 			);
 			let providerDisplayName = config.providerId;
 
 			const refreshProviderContext = async () => {
 				modelOptions = buildModelOptions(
 					config.knownModels as Record<string, Llms.ModelInfo>,
+					config.providerId,
 				);
 				providerDisplayName = await getProviderDisplayName(config.providerId);
 			};

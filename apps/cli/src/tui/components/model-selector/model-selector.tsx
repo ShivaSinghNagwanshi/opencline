@@ -2,7 +2,13 @@
 import type { Llms } from "@cline/core";
 import type { ChoiceContext } from "@opentui-ui/dialog";
 import { useDialogKeyboard } from "@opentui-ui/dialog/react";
-import { useMemo, useState } from "react";
+import { useMemo, useState, useEffect } from "react";
+import * as fs from "fs";
+import * as path from "path";
+import * as os from "os";
+
+const CLI_UI_STATE_PATH = path.join(os.homedir(), ".cline", "data", "settings", "cli_model_ui_state.json");
+const RECENT_MODELS_PATH = path.join(os.homedir(), ".cline", "data", "settings", "cli_recent_models.json");
 import { palette } from "../../palette";
 import { ProviderRow } from "./provider-row";
 
@@ -147,27 +153,95 @@ export function ModelSelectorContent(
 		showCustomModelId = true,
 	} = props;
 	const [search, setSearch] = useState("");
-	const [selected, setSelected] = useState(() => {
-		const idx = models.findIndex((m) => m.key === currentModel);
-		return idx >= 0 ? idx : 0;
-	});
 	const [onProvider, setOnProvider] = useState(false);
 	const [isCreatingCustomModel, setIsCreatingCustomModel] = useState(false);
 	const [customModelId, setCustomModelId] = useState("");
 	const [customModelError, setCustomModelError] = useState("");
 
-	const filtered = useMemo(() => {
-		if (!search) return models;
-		const q = search.toLowerCase();
-		const scored = models
-			.map((m) => ({ model: m, score: fuzzyScore(m, q) }))
-			.filter((r) => r.score > 0);
-		scored.sort((a, b) => b.score - a.score);
-		return scored.map((r) => r.model);
-	}, [models, search]);
+	const [showPrefix, setShowPrefix] = useState(() => {
+		try { return JSON.parse(fs.readFileSync(CLI_UI_STATE_PATH, "utf8")).showPrefix ?? false; } catch { return false; }
+	});
+	const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>(() => {
+		try { return JSON.parse(fs.readFileSync(CLI_UI_STATE_PATH, "utf8")).collapsedGroups ?? {}; } catch { return {}; }
+	});
+	const [recentModels] = useState<string[]>(() => {
+		try { return JSON.parse(fs.readFileSync(RECENT_MODELS_PATH, "utf8")); } catch { return []; }
+	});
 
-	const optionCount = filtered.length + (showCustomModelId ? 1 : 0);
-	const safeSelected = Math.min(selected, Math.max(0, optionCount - 1));
+	const saveState = (sp: boolean, cg: Record<string, boolean>) => {
+		try {
+			const dir = path.dirname(CLI_UI_STATE_PATH);
+			if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+			fs.writeFileSync(CLI_UI_STATE_PATH, JSON.stringify({ showPrefix: sp, collapsedGroups: cg }));
+		} catch {}
+	};
+
+	const groupCounts = useMemo(() => {
+		const counts: Record<string, number> = {};
+		models.forEach(m => {
+			const g = m.key.split("/").length > 1 ? m.key.split("/")[0] : "Uncategorized";
+			counts[g] = (counts[g] || 0) + 1;
+		});
+		return counts;
+	}, [models]);
+
+	const rows = useMemo(() => {
+		type RowItem = { type: "model"; model: ModelOption; isRecent?: boolean } | { type: "custom" };
+		const res: RowItem[] = [];
+		
+		let filtered = models;
+		if (search) {
+			const q = search.toLowerCase();
+			filtered = models.map(m => ({ model: m, score: fuzzyScore(m, q) }))
+				.filter(r => r.score > 0)
+				.sort((a,b) => b.score - a.score)
+				.map(r => r.model);
+		}
+
+		if (!search && models.length > 25 && recentModels.length > 0) {
+			recentModels.forEach(rmId => {
+				const m = models.find(x => x.key === rmId);
+				if (m && !collapsedGroups["Recent"]) {
+					res.push({ type: "model", model: m, isRecent: true });
+				}
+			});
+		}
+
+		filtered.forEach(m => {
+			const group = m.key.split("/").length > 1 ? m.key.split("/")[0] : "Uncategorized";
+			if (search || !collapsedGroups[group]) {
+				res.push({ type: "model", model: m });
+			}
+		});
+
+		if (showCustomModelId) res.push({ type: "custom" });
+		return res;
+	}, [models, search, collapsedGroups, showCustomModelId, recentModels]);
+
+	const [selected, setSelected] = useState(() => {
+		const idx = rows.findIndex((r) => r.type === "model" && r.model.key === currentModel);
+		return idx >= 0 ? idx : 0;
+	});
+
+	useEffect(() => {
+		// clamp selected if rows shrink
+		if (selected >= rows.length) setSelected(Math.max(0, rows.length - 1));
+	}, [rows, selected]);
+
+	const safeSelected = Math.min(selected, Math.max(0, rows.length - 1));
+
+	const handleResolve = (modelId: string) => {
+		if (modelId !== CHANGE_PROVIDER_ACTION) {
+			try {
+				const recent: string[] = fs.existsSync(RECENT_MODELS_PATH) ? JSON.parse(fs.readFileSync(RECENT_MODELS_PATH, "utf8")) : [];
+				const updated = [modelId, ...recent.filter(m => m !== modelId)].slice(0, 5);
+				const dir = path.dirname(RECENT_MODELS_PATH);
+				if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+				fs.writeFileSync(RECENT_MODELS_PATH, JSON.stringify(updated));
+			} catch {}
+		}
+		resolve(modelId);
+	};
 
 	useDialogKeyboard((key) => {
 		if (key.name === "escape") {
@@ -180,17 +254,55 @@ export function ModelSelectorContent(
 			return;
 		}
 		if (isCreatingCustomModel) return;
+
+		// Toggle Prefix (Alt + G -> key.meta && key.name === 'g')
+		if (key.meta && key.name === "g") {
+			const next = !showPrefix;
+			setShowPrefix(next);
+			saveState(next, collapsedGroups);
+			return;
+		}
+		// Expand all (Ctrl + E)
+		if (key.ctrl && key.name === "e") {
+			setCollapsedGroups({});
+			saveState(showPrefix, {});
+			return;
+		}
+		// Collapse all (Ctrl + W)
+		if (key.ctrl && key.name === "w") {
+			const allGroups: Record<string, boolean> = {};
+			models.forEach(m => {
+				const group = m.key.split("/").length > 1 ? m.key.split("/")[0] : "Uncategorized";
+				allGroups[group] = true;
+			});
+			if (models.length > 25 && recentModels.length > 0) allGroups["Recent"] = true;
+			setCollapsedGroups(allGroups);
+			saveState(showPrefix, allGroups);
+			return;
+		}
+		// Collapse/Expand current group (Shift + Left/Right)
+		if (key.shift && (key.name === "left" || key.name === "right")) {
+			const current = rows[safeSelected];
+			if (current && current.type === "model") {
+				const group = current.isRecent ? "Recent" : (current.model.key.split("/").length > 1 ? current.model.key.split("/")[0] : "Uncategorized");
+				const next = { ...collapsedGroups, [group]: key.name === "left" };
+				setCollapsedGroups(next);
+				saveState(showPrefix, next);
+			}
+			return;
+		}
+
 		if (key.name === "return" || key.name === "enter") {
 			if (onProvider) {
-				resolve(CHANGE_PROVIDER_ACTION);
+				handleResolve(CHANGE_PROVIDER_ACTION);
 				return;
 			}
-			const model = filtered[safeSelected];
-			if (model) {
-				resolve(model.key);
+			const row = rows[safeSelected];
+			if (row && row.type === "model") {
+				handleResolve(row.model.key);
 				return;
 			}
-			if (showCustomModelId && safeSelected === filtered.length) {
+			if (showCustomModelId && row && row.type === "custom") {
 				setIsCreatingCustomModel(true);
 				setCustomModelId("");
 				setCustomModelError("");
@@ -208,7 +320,7 @@ export function ModelSelectorContent(
 		if (key.name === "up" || (key.ctrl && key.name === "p")) {
 			if (!onProvider) {
 				setSelected((s) =>
-					optionCount === 0 ? 0 : s <= 0 ? optionCount - 1 : s - 1,
+					rows.length === 0 ? 0 : s <= 0 ? rows.length - 1 : s - 1,
 				);
 			}
 			return;
@@ -216,7 +328,7 @@ export function ModelSelectorContent(
 		if (key.name === "down" || (key.ctrl && key.name === "n")) {
 			if (!onProvider) {
 				setSelected((s) =>
-					optionCount === 0 ? 0 : s >= optionCount - 1 ? 0 : s + 1,
+					rows.length === 0 ? 0 : s >= rows.length - 1 ? 0 : s + 1,
 				);
 			}
 			return;
@@ -250,7 +362,7 @@ export function ModelSelectorContent(
 									setCustomModelError("Enter a model ID");
 									return;
 								}
-								resolve(modelId);
+								handleResolve(modelId);
 							}}
 							placeholder=""
 							flexGrow={1}
@@ -269,7 +381,7 @@ export function ModelSelectorContent(
 
 	return (
 		<box flexDirection="column" gap={1}>
-			<text>Select Model</text>
+			<text>Select Model (Alt+G to toggle prefix, Ctrl+W/E to collapse/expand all, Shift+Left/Right to collapse/expand current)</text>
 
 			<ProviderRow providerName={currentProviderName} focused={onProvider} />
 
@@ -287,23 +399,20 @@ export function ModelSelectorContent(
 			</box>
 
 			<ModelList
-				items={filtered}
+				rows={rows}
 				selected={safeSelected}
 				dimmed={onProvider}
 				currentModel={currentModel}
-				onSelect={resolve}
+				onSelect={handleResolve}
 				showCustomModelId={showCustomModelId}
 				onCreateCustomModel={() => {
 					setIsCreatingCustomModel(true);
 					setCustomModelId("");
 					setCustomModelError("");
 				}}
+				showPrefix={showPrefix}
 			/>
-
-			<text fg="gray">
-				Type to search, ↑/↓ navigate, Enter to select, Tab to change provider,
-				Esc to close
-			</text>
+			<text fg="gray">↑/↓ navigate, Enter to select, Esc to go back</text>
 		</box>
 	);
 }
@@ -406,40 +515,61 @@ export function ThinkingLevelContent(
 // -- Windowed list --
 
 function ModelList(props: {
-	items: ModelOption[];
+	rows: ({ type: "model"; model: ModelOption; isRecent?: boolean } | { type: "custom" })[];
 	selected: number;
 	dimmed?: boolean;
 	currentModel: string;
 	onSelect: (key: string) => void;
 	showCustomModelId: boolean;
 	onCreateCustomModel: () => void;
+	showPrefix: boolean;
 }) {
 	const {
-		items,
+		rows,
 		selected,
 		dimmed,
 		currentModel,
 		onSelect,
 		showCustomModelId,
 		onCreateCustomModel,
+		showPrefix,
 	} = props;
-	const rows: ({ type: "model"; model: ModelOption } | { type: "custom" })[] = [
-		...items.map((model) => ({ type: "model" as const, model })),
-		...(showCustomModelId ? ([{ type: "custom" as const }] as const) : []),
-	];
+
+	const getGroup = (row: typeof rows[0]) => {
+		if (row.type !== "model") return undefined;
+		if (row.isRecent) return "Recent";
+		const parts = row.model.key.split("/");
+		if (parts.length > 1) return parts[0];
+		return "Uncategorized";
+	};
 
 	if (rows.length <= MAX_VISIBLE) {
 		return (
 			<box flexDirection="column">
-				{rows.map((row, i) =>
-					row.type === "model" ? (
+				{rows.map((row, i) => {
+					let groupHeader: string | undefined;
+					if (row.type === "model") {
+						const group = getGroup(row);
+						if (i === 0) {
+							groupHeader = group;
+						} else {
+							const prevRow = rows[i - 1];
+							const prevGroup = getGroup(prevRow);
+							if (group !== prevGroup) {
+								groupHeader = group;
+							}
+						}
+					}
+					return row.type === "model" ? (
 						<ModelRow
-							key={row.model.key}
+							key={row.isRecent ? `recent-${row.model.key}` : row.model.key}
 							model={row.model}
 							isSelected={i === selected}
 							dimmed={dimmed}
 							isCurrent={row.model.key === currentModel}
+							groupHeader={groupHeader}
 							onSelect={onSelect}
+							showPrefix={showPrefix}
 						/>
 					) : (
 						<CreateCustomModelRow
@@ -448,8 +578,8 @@ function ModelList(props: {
 							dimmed={dimmed}
 							onSelect={onCreateCustomModel}
 						/>
-					),
-				)}
+					);
+				})}
 			</box>
 		);
 	}
@@ -470,24 +600,65 @@ function ModelList(props: {
 	const aboveCount = itemStart;
 	const belowCount = rows.length - (itemStart + itemSlots);
 
+	let stickyGroup: string | undefined;
+	if (showAbove && visible.length > 0) {
+		const firstVisibleRow = visible[0];
+		if (firstVisibleRow.type === "model") {
+			const group = getGroup(firstVisibleRow);
+			const prevRow = rows[itemStart - 1];
+			if (prevRow?.type === "model" && getGroup(prevRow) === group) {
+				stickyGroup = group;
+			}
+		}
+	}
+
 	return (
 		<box flexDirection="column">
 			{showAbove && (
-				<box paddingX={1} justifyContent="center">
+				<box paddingX={1} justifyContent="center" flexDirection="row" gap={1}>
 					<text fg="gray">
-						{"\u25b2"} {aboveCount} more
+						{"▲"} {aboveCount} more
 					</text>
+					{stickyGroup && (
+						<text fg="cyan">
+							| Current Group: {stickyGroup}
+						</text>
+					)}
 				</box>
 			)}
-			{visible.map((row, i) =>
-				row.type === "model" ? (
+			{visible.map((row, i) => {
+				let groupHeader: string | undefined;
+				if (row.type === "model") {
+					const group = getGroup(row);
+					if (i === 0) {
+						if (itemStart === 0) {
+							groupHeader = group;
+						} else {
+							const prevRow = rows[itemStart - 1];
+							const prevGroup = getGroup(prevRow);
+							if (group !== prevGroup) {
+								groupHeader = group;
+							}
+						}
+					} else {
+						const prevRow = visible[i - 1];
+						const prevGroup = getGroup(prevRow);
+						if (group !== prevGroup) {
+							groupHeader = group;
+						}
+					}
+				}
+
+				return row.type === "model" ? (
 					<ModelRow
-						key={row.model.key}
+						key={row.isRecent ? `recent-${row.model.key}` : row.model.key}
 						model={row.model}
 						isSelected={itemStart + i === selected}
 						dimmed={dimmed}
 						isCurrent={row.model.key === currentModel}
+						groupHeader={groupHeader}
 						onSelect={onSelect}
+						showPrefix={showPrefix}
 					/>
 				) : (
 					<CreateCustomModelRow
@@ -496,12 +667,12 @@ function ModelList(props: {
 						dimmed={dimmed}
 						onSelect={onCreateCustomModel}
 					/>
-				),
-			)}
+				);
+			})}
 			{showBelow && (
 				<box paddingX={1} justifyContent="center">
 					<text fg="gray">
-						{"\u25bc"} {belowCount} more
+						{"▼"} {belowCount} more
 					</text>
 				</box>
 			)}
@@ -549,44 +720,64 @@ function ModelRow(props: {
 	isSelected: boolean;
 	dimmed?: boolean;
 	isCurrent: boolean;
+	groupHeader?: string;
+	showPrefix: boolean;
 	onSelect: (key: string) => void;
 }) {
-	const { model, isSelected, dimmed, isCurrent, onSelect } = props;
+	const { model, isSelected, dimmed, isCurrent, groupHeader, showPrefix, onSelect } = props;
 	const active = isSelected && !dimmed;
 	const bg = active
 		? palette.selection
 		: isSelected && dimmed
 			? "gray"
 			: undefined;
+			
+	let displayName = model.name;
+	if (!showPrefix) {
+		const parts = displayName.split("/");
+		if (parts.length > 1) {
+			displayName = parts.slice(1).join("/");
+		}
+	}
+	
 	return (
-		<box
-			paddingX={1}
-			flexDirection="row"
-			gap={1}
-			backgroundColor={bg}
-			onMouseDown={() => onSelect(model.key)}
-			overflow="hidden"
-			height={1}
-		>
-			<text fg={isSelected ? palette.textOnSelection : "gray"} flexShrink={0}>
-				{isSelected ? "\u276f" : " "}
-			</text>
-			<text fg={isSelected ? palette.textOnSelection : undefined}>
-				{model.name}
-			</text>
-			{model.maxInputTokens && (
+		<box flexDirection="column">
+			{groupHeader && (
+				<box paddingX={1} marginTop={1}>
+					<text fg="cyan" bold>
+						{groupHeader}
+					</text>
+				</box>
+			)}
+			<box
+				paddingX={1}
+				flexDirection="row"
+				gap={1}
+				backgroundColor={bg}
+				onMouseDown={() => onSelect(model.key)}
+				overflow="hidden"
+				height={1}
+			>
 				<text fg={isSelected ? palette.textOnSelection : "gray"} flexShrink={0}>
-					{formatTokenCount(model.maxInputTokens)}
+					{isSelected ? "❯" : " "}
 				</text>
-			)}
-			{isCurrent && (
-				<text
-					fg={isSelected ? palette.textOnSelection : palette.success}
-					flexShrink={0}
-				>
-					(current)
+				<text fg={isSelected ? palette.textOnSelection : undefined}>
+					{displayName}
 				</text>
-			)}
+				{model.maxInputTokens && (
+					<text fg={isSelected ? palette.textOnSelection : "gray"} flexShrink={0}>
+						{formatTokenCount(model.maxInputTokens)}
+					</text>
+				)}
+				{isCurrent && (
+					<text
+						fg={isSelected ? palette.textOnSelection : palette.success}
+						flexShrink={0}
+					>
+						(current)
+					</text>
+				)}
+			</box>
 		</box>
 	);
 }
@@ -595,9 +786,26 @@ function ModelRow(props: {
 
 export function buildModelOptions(
 	knownModels?: Record<string, Llms.ModelInfo>,
+	providerId?: string,
 ): ModelOption[] {
 	if (!knownModels) return [];
-	return Object.entries(knownModels)
+	let entries = Object.entries(knownModels);
+
+	if (providerId === "openai-compatible") {
+		try {
+			const modelsPath = path.join(os.homedir(), ".cline", "data", "settings", "models.json");
+			if (fs.existsSync(modelsPath)) {
+				const data = JSON.parse(fs.readFileSync(modelsPath, "utf8"));
+				if (Array.isArray(data) && data.length > 0) {
+					entries = entries.filter(([key]) => data.includes(key));
+				}
+			}
+		} catch (err) {
+			console.error("Failed to filter models from models.json", err);
+		}
+	}
+
+	return entries
 		.map(([key, info]) => ({
 			key,
 			name: info.name ?? key,

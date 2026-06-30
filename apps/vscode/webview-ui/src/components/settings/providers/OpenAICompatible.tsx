@@ -24,6 +24,7 @@ import ReasoningEffortSelector from "../ReasoningEffortSelector"
 import { parsePrice } from "../utils/pricingUtils"
 import { useApiConfigurationHandlers } from "../utils/useApiConfigurationHandlers"
 import { useProviderApiKeyField } from "../utils/useProviderApiKeyField"
+import { GroupedModelDropdown } from "./GroupedModelDropdown"
 
 /**
  * Props for the OpenAICompatibleProvider component
@@ -153,6 +154,7 @@ export const OpenAICompatibleProvider = ({
 				OpenAiModelsRequest.create({
 					baseUrl: trimmedBaseUrl,
 					apiKey,
+					providerId,
 				}),
 			)
 
@@ -267,11 +269,9 @@ export const OpenAICompatibleProvider = ({
 					<label htmlFor="openai-compatible-model-picker">
 						<span style={{ fontWeight: 500 }}>Model ID</span>
 					</label>
-					<select
-						aria-label="Model ID"
-						id="openai-compatible-model-picker"
-						onChange={(event) => {
-							const modelId = event.target.value
+					<GroupedModelDropdown
+						models={availableOpenAiModels}
+						onSelect={(modelId) => {
 							if (modelId === "__custom__") {
 								setIsCustomOpenAiModelEntryVisible(true)
 								return
@@ -280,18 +280,8 @@ export const OpenAICompatibleProvider = ({
 							setIsCustomOpenAiModelEntryVisible(false)
 							handleOpenAiModelSelection(modelId)
 						}}
-						style={{ width: "100%" }}
-						value={selectedModelId && availableOpenAiModels.includes(selectedModelId) ? selectedModelId : ""}>
-						{selectedModelId && !availableOpenAiModels.includes(selectedModelId) && (
-							<option value="">{selectedModelId} (not in current list)</option>
-						)}
-						{availableOpenAiModels.map((modelId) => (
-							<option key={modelId} value={modelId}>
-								{modelId}
-							</option>
-						))}
-						<option value="__custom__">Use custom model ID…</option>
-					</select>
+						selectedModelId={selectedModelId || ""}
+					/>
 
 					{(isCustomOpenAiModelEntryVisible ||
 						(selectedModelId && !availableOpenAiModels.includes(selectedModelId))) && (
