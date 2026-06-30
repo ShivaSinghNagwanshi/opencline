@@ -693,7 +693,8 @@ async function getPublicProviderModels(
 		return inFlight;
 	}
 
-	const request = fetchModelIdsFromSource(sourceUrl, providerId)
+	const apiKey = resolveAuthToken(config);
+	const request = fetchModelIdsFromSource(sourceUrl, providerId, apiKey)
 		.then((modelIds) => {
 			const data = Object.fromEntries(
 				modelIds.map((id) => [

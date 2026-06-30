@@ -55,8 +55,13 @@ export function extractModelIdsFromPayload(
 export async function fetchModelIdsFromSource(
 	url: string,
 	providerId: string,
+	apiKey?: string,
 ): Promise<string[]> {
-	const response = await fetch(url, { method: "GET" });
+	const headers: Record<string, string> = {};
+	if (apiKey) {
+		headers["Authorization"] = `Bearer ${apiKey}`;
+	}
+	const response = await fetch(url, { method: "GET", headers });
 	if (!response.ok) {
 		throw new Error(
 			`failed to fetch models from ${url}: HTTP ${response.status}`,
