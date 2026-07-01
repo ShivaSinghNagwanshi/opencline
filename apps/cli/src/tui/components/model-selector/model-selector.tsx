@@ -161,29 +161,17 @@ export function ModelSelectorContent(
 	const [showPrefix, setShowPrefix] = useState(() => {
 		try { return JSON.parse(fs.readFileSync(CLI_UI_STATE_PATH, "utf8")).showPrefix ?? false; } catch { return false; }
 	});
-	const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>(() => {
-		try { return JSON.parse(fs.readFileSync(CLI_UI_STATE_PATH, "utf8")).collapsedGroups ?? {}; } catch { return {}; }
-	});
 	const [recentModels] = useState<string[]>(() => {
 		try { return JSON.parse(fs.readFileSync(RECENT_MODELS_PATH, "utf8")); } catch { return []; }
 	});
 
-	const saveState = (sp: boolean, cg: Record<string, boolean>) => {
+	const saveState = (sp: boolean) => {
 		try {
 			const dir = path.dirname(CLI_UI_STATE_PATH);
 			if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-			fs.writeFileSync(CLI_UI_STATE_PATH, JSON.stringify({ showPrefix: sp, collapsedGroups: cg }));
+			fs.writeFileSync(CLI_UI_STATE_PATH, JSON.stringify({ showPrefix: sp }));
 		} catch {}
 	};
-
-	const groupCounts = useMemo(() => {
-		const counts: Record<string, number> = {};
-		models.forEach(m => {
-			const g = m.key.split("/").length > 1 ? m.key.split("/")[0] : "Uncategorized";
-			counts[g] = (counts[g] || 0) + 1;
-		});
-		return counts;
-	}, [models]);
 
 	const rows = useMemo(() => {
 		type RowItem = { type: "model"; model: ModelOption; isRecent?: boolean } | { type: "custom" };
@@ -201,22 +189,19 @@ export function ModelSelectorContent(
 		if (!search && models.length > 25 && recentModels.length > 0) {
 			recentModels.forEach(rmId => {
 				const m = models.find(x => x.key === rmId);
-				if (m && !collapsedGroups["Recent"]) {
+				if (m) {
 					res.push({ type: "model", model: m, isRecent: true });
 				}
 			});
 		}
 
 		filtered.forEach(m => {
-			const group = m.key.split("/").length > 1 ? m.key.split("/")[0] : "Uncategorized";
-			if (search || !collapsedGroups[group]) {
-				res.push({ type: "model", model: m });
-			}
+			res.push({ type: "model", model: m });
 		});
 
 		if (showCustomModelId) res.push({ type: "custom" });
 		return res;
-	}, [models, search, collapsedGroups, showCustomModelId, recentModels]);
+	}, [models, search, showCustomModelId, recentModels]);
 
 	const [selected, setSelected] = useState(() => {
 		const idx = rows.findIndex((r) => r.type === "model" && r.model.key === currentModel);
@@ -259,36 +244,7 @@ export function ModelSelectorContent(
 		if (key.meta && key.name === "g") {
 			const next = !showPrefix;
 			setShowPrefix(next);
-			saveState(next, collapsedGroups);
-			return;
-		}
-		// Expand all (Ctrl + E)
-		if (key.ctrl && key.name === "e") {
-			setCollapsedGroups({});
-			saveState(showPrefix, {});
-			return;
-		}
-		// Collapse all (Ctrl + W)
-		if (key.ctrl && key.name === "w") {
-			const allGroups: Record<string, boolean> = {};
-			models.forEach(m => {
-				const group = m.key.split("/").length > 1 ? m.key.split("/")[0] : "Uncategorized";
-				allGroups[group] = true;
-			});
-			if (models.length > 25 && recentModels.length > 0) allGroups["Recent"] = true;
-			setCollapsedGroups(allGroups);
-			saveState(showPrefix, allGroups);
-			return;
-		}
-		// Collapse/Expand current group (Shift + Left/Right)
-		if (key.shift && (key.name === "left" || key.name === "right")) {
-			const current = rows[safeSelected];
-			if (current && current.type === "model") {
-				const group = current.isRecent ? "Recent" : (current.model.key.split("/").length > 1 ? current.model.key.split("/")[0] : "Uncategorized");
-				const next = { ...collapsedGroups, [group]: key.name === "left" };
-				setCollapsedGroups(next);
-				saveState(showPrefix, next);
-			}
+			saveState(next);
 			return;
 		}
 
@@ -381,12 +337,13 @@ export function ModelSelectorContent(
 
 	return (
 		<box flexDirection="column" gap={1}>
-			<text>Select Model (Alt+G to toggle prefix, Ctrl+W/E to collapse/expand all, Shift+Left/Right to collapse/expand current)</text>
+			<text>Select Model</text>
 
 			<ProviderRow providerName={currentProviderName} focused={onProvider} />
 
-			<box border borderStyle="rounded" borderColor="gray" paddingX={1}>
+			<box border borderStyle="rounded" borderColor={onProvider ? "gray" : palette.act} paddingX={1}>
 				<input
+					value={search}
 					onInput={(v: string) => {
 						setSearch(v);
 						setSelected(0);
@@ -394,7 +351,7 @@ export function ModelSelectorContent(
 					}}
 					placeholder="Search models..."
 					flexGrow={1}
-					focused
+					focused={!onProvider}
 				/>
 			</box>
 
@@ -411,8 +368,10 @@ export function ModelSelectorContent(
 					setCustomModelError("");
 				}}
 				showPrefix={showPrefix}
+				models={models}
 			/>
 			<text fg="gray">↑/↓ navigate, Enter to select, Esc to go back</text>
+			<text fg="gray">Select Model (Alt+G to toggle prefix)</text>
 		</box>
 	);
 }
@@ -523,6 +482,7 @@ function ModelList(props: {
 	showCustomModelId: boolean;
 	onCreateCustomModel: () => void;
 	showPrefix: boolean;
+	models: ModelOption[];
 }) {
 	const {
 		rows,
@@ -533,14 +493,32 @@ function ModelList(props: {
 		showCustomModelId,
 		onCreateCustomModel,
 		showPrefix,
+		models,
 	} = props;
+
+	const groupCounts = useMemo(() => {
+		const counts: Record<string, number> = {};
+		models.forEach((m) => {
+			const parts = m.key.split("/");
+			if (parts.length > 1) {
+				const prefix = parts[0];
+				counts[prefix] = (counts[prefix] || 0) + 1;
+			}
+		});
+		return counts;
+	}, [models]);
 
 	const getGroup = (row: typeof rows[0]) => {
 		if (row.type !== "model") return undefined;
-		if (row.isRecent) return "Recent";
+		if (row.isRecent) return undefined;
 		const parts = row.model.key.split("/");
-		if (parts.length > 1) return parts[0];
-		return "Uncategorized";
+		if (parts.length > 1) {
+			const prefix = parts[0];
+			if (groupCounts[prefix] > 1) {
+				return prefix;
+			}
+		}
+		return undefined;
 	};
 
 	if (rows.length <= MAX_VISIBLE) {
@@ -550,13 +528,15 @@ function ModelList(props: {
 					let groupHeader: string | undefined;
 					if (row.type === "model") {
 						const group = getGroup(row);
-						if (i === 0) {
-							groupHeader = group;
-						} else {
-							const prevRow = rows[i - 1];
-							const prevGroup = getGroup(prevRow);
-							if (group !== prevGroup) {
+						if (group) {
+							if (i === 0) {
 								groupHeader = group;
+							} else {
+								const prevRow = rows[i - 1];
+								const prevGroup = getGroup(prevRow);
+								if (group !== prevGroup) {
+									groupHeader = group;
+								}
 							}
 						}
 					}
@@ -600,51 +580,36 @@ function ModelList(props: {
 	const aboveCount = itemStart;
 	const belowCount = rows.length - (itemStart + itemSlots);
 
-	let stickyGroup: string | undefined;
-	if (showAbove && visible.length > 0) {
-		const firstVisibleRow = visible[0];
-		if (firstVisibleRow.type === "model") {
-			const group = getGroup(firstVisibleRow);
-			const prevRow = rows[itemStart - 1];
-			if (prevRow?.type === "model" && getGroup(prevRow) === group) {
-				stickyGroup = group;
-			}
-		}
-	}
-
 	return (
 		<box flexDirection="column">
 			{showAbove && (
-				<box paddingX={1} justifyContent="center" flexDirection="row" gap={1}>
+				<box paddingX={1}>
 					<text fg="gray">
 						{"▲"} {aboveCount} more
 					</text>
-					{stickyGroup && (
-						<text fg="cyan">
-							| Current Group: {stickyGroup}
-						</text>
-					)}
 				</box>
 			)}
 			{visible.map((row, i) => {
 				let groupHeader: string | undefined;
 				if (row.type === "model") {
 					const group = getGroup(row);
-					if (i === 0) {
-						if (itemStart === 0) {
-							groupHeader = group;
+					if (group) {
+						if (i === 0) {
+							if (itemStart === 0) {
+								groupHeader = group;
+							} else {
+								const prevRow = rows[itemStart - 1];
+								const prevGroup = getGroup(prevRow);
+								if (group !== prevGroup) {
+									groupHeader = group;
+								}
+							}
 						} else {
-							const prevRow = rows[itemStart - 1];
+							const prevRow = visible[i - 1];
 							const prevGroup = getGroup(prevRow);
 							if (group !== prevGroup) {
 								groupHeader = group;
 							}
-						}
-					} else {
-						const prevRow = visible[i - 1];
-						const prevGroup = getGroup(prevRow);
-						if (group !== prevGroup) {
-							groupHeader = group;
 						}
 					}
 				}
@@ -670,7 +635,7 @@ function ModelList(props: {
 				);
 			})}
 			{showBelow && (
-				<box paddingX={1} justifyContent="center">
+				<box paddingX={1}>
 					<text fg="gray">
 						{"▼"} {belowCount} more
 					</text>
