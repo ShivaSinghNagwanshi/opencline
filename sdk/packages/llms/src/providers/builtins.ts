@@ -581,6 +581,7 @@ const OPENAI_COMPATIBLE_SPECS: BuiltinSpec[] = [
 		defaultModelId: "gpt-4o",
 		apiKeyEnv: ["OPENAI_API_KEY"],
 		defaults: { baseUrl: "https://api.openai.com/v1" },
+		modelsSourceUrl: "https://api.openai.com/v1/models",
 	},
 	cline,
 	clinePass,
