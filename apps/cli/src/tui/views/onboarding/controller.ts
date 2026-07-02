@@ -353,11 +353,15 @@ export function useOnboardingController(props: OnboardingControllerProps) {
 				setClineModelSelected(0);
 				setStep("cline_model");
 			} else if (providerId === "openai-compatible") {
-				const existing =
-					providerSettingsManager.getProviderSettings(providerId);
-				setCustomModelId(existing?.model ?? provider?.defaultModelId ?? "");
-				setCustomModelError("");
-				setStep("custom_model_id");
+				// Attempt model discovery first; fall back to manual input if
+				// the server doesn't expose /v1/models or returns no models.
+				setModelsLoading(true);
+				setStep("model_picker");
+				loadModelsForProvider(providerId);
+				// The loadModelsForProvider callback resolves the models and
+				// updates modelEntries. If modelEntries ends up empty after
+				// loading, the model picker already includes a "Custom model ID"
+				// option allowing the user to type one manually.
 			} else {
 				setStep("model_picker");
 				loadModelsForProvider(providerId);

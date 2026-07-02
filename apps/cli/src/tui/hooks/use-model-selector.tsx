@@ -75,8 +75,13 @@ function clearReasoningConfig(config: Config): void {
 	config.reasoningEffort = undefined;
 }
 
-function usesModelIdInput(providerId: string): boolean {
-	return providerId === "openai-compatible";
+function usesModelIdInput(providerId: string, knownModels?: Record<string, unknown>): boolean {
+	if (providerId !== "openai-compatible") {
+		return false;
+	}
+	// If models were fetched from the server, use the full model selector.
+	// Fall back to manual input only when the server doesn't expose /models.
+	return !knownModels || Object.keys(knownModels).length === 0;
 }
 
 function providerToExistingProviderOptions(input: {
@@ -273,12 +278,14 @@ export function useModelSelector(opts: {
 
 			let modelOptions = buildModelOptions(
 				config.knownModels as Record<string, Llms.ModelInfo>,
+				config.providerId,
 			);
 			let providerDisplayName = config.providerId;
 
 			const refreshProviderContext = async () => {
 				modelOptions = buildModelOptions(
 					config.knownModels as Record<string, Llms.ModelInfo>,
+					config.providerId,
 				);
 				providerDisplayName = await getProviderDisplayName(config.providerId);
 			};
@@ -316,7 +323,7 @@ export function useModelSelector(opts: {
 			let pickingModel = true;
 
 			while (pickingModel) {
-				if (usesModelIdInput(config.providerId)) {
+				if (usesModelIdInput(config.providerId, config.knownModels as Record<string, unknown>)) {
 					const modelId = await dialog.choice<string>({
 						style: { maxHeight: termHeight - 2 },
 						content: (ctx: ChoiceContext<string>) => (
