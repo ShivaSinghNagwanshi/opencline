@@ -60,6 +60,7 @@ export function useRootKeyboard(input: {
 	onRestoreCheckpoint: () => Promise<void>;
 	onOpenCommandPalette: () => Promise<void>;
 	onCommandPaletteShortcut: (key: KeyEvent) => boolean;
+	onOpenModelSelector: () => Promise<void>;
 }) {
 	const session = useSession();
 	const lastEscapeRef = useRef(0);
@@ -146,6 +147,11 @@ export function useRootKeyboard(input: {
 
 		if (key.ctrl && key.name === "p" && !session.isRunning) {
 			void input.onOpenCommandPalette();
+			return;
+		}
+
+		if (key.meta && key.name === "," && !session.isRunning) {
+			void input.onOpenModelSelector();
 			return;
 		}
 

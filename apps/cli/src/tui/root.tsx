@@ -861,6 +861,7 @@ function App(props: TuiProps) {
 		onRestoreCheckpoint: openCheckpointRestore,
 		onOpenCommandPalette: openCommandPalette,
 		onCommandPaletteShortcut: runCommandPaletteShortcut,
+		onOpenModelSelector: openModelSelector,
 	});
 
 	const acOptions = autocomplete.getFilteredOptions();

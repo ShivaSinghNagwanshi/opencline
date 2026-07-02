@@ -108,7 +108,7 @@ export function HomeView(props: {
 			<box marginBottom={1} flexShrink={0}>
 				<text fg="gray">
 					<em>
-						Use / for slash commands, @ for file mentions, Ctrl+P for menu
+						Use / for slash commands, @ for file mentions, Ctrl+P for menu, Alt+, for models
 					</em>
 				</text>
 			</box>

@@ -161,20 +161,61 @@ export function ModelSelectorContent(
 	const [showPrefix, setShowPrefix] = useState(() => {
 		try { return JSON.parse(fs.readFileSync(CLI_UI_STATE_PATH, "utf8")).showPrefix ?? false; } catch { return false; }
 	});
+	const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>(() => {
+		try { return JSON.parse(fs.readFileSync(CLI_UI_STATE_PATH, "utf8")).collapsedGroups ?? {}; } catch { return {}; }
+	});
 	const [recentModels] = useState<string[]>(() => {
 		try { return JSON.parse(fs.readFileSync(RECENT_MODELS_PATH, "utf8")); } catch { return []; }
 	});
 
-	const saveState = (sp: boolean) => {
+	const saveState = (sp: boolean, cg: Record<string, boolean>) => {
 		try {
 			const dir = path.dirname(CLI_UI_STATE_PATH);
 			if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-			fs.writeFileSync(CLI_UI_STATE_PATH, JSON.stringify({ showPrefix: sp }));
+			fs.writeFileSync(CLI_UI_STATE_PATH, JSON.stringify({ showPrefix: sp, collapsedGroups: cg }));
 		} catch {}
 	};
 
+	const handleToggleGroup = (groupName: string) => {
+		const next = { ...collapsedGroups, [groupName]: !collapsedGroups[groupName] };
+		setCollapsedGroups(next);
+		saveState(showPrefix, next);
+	};
+
+	const groupCounts = useMemo(() => {
+		const counts: Record<string, number> = {};
+		models.forEach((m) => {
+			const parts = m.key.split("/");
+			if (parts.length > 1) {
+				const prefix = parts[0];
+				counts[prefix] = (counts[prefix] || 0) + 1;
+			}
+		});
+		return counts;
+	}, [models]);
+
+	const getGroup = (modelKey: string) => {
+		const parts = modelKey.split("/");
+		if (parts.length > 1) {
+			const prefix = parts[0];
+			if (groupCounts[prefix] > 1) {
+				return prefix;
+			}
+		}
+		return undefined;
+	};
+
+	const groupsList = useMemo(() => {
+		return Object.keys(groupCounts).filter((prefix) => groupCounts[prefix] > 1);
+	}, [groupCounts]);
+
+	const hasGroups = groupsList.length > 0;
+
 	const rows = useMemo(() => {
-		type RowItem = { type: "model"; model: ModelOption; isRecent?: boolean } | { type: "custom" };
+		type RowItem = 
+			| { type: "model"; model: ModelOption; isRecent?: boolean } 
+			| { type: "groupHeader"; groupName: string; isCollapsed: boolean; count: number } 
+			| { type: "custom" };
 		const res: RowItem[] = [];
 		
 		let filtered = models;
@@ -187,21 +228,46 @@ export function ModelSelectorContent(
 		}
 
 		if (!search && models.length > 25 && recentModels.length > 0) {
-			recentModels.forEach(rmId => {
-				const m = models.find(x => x.key === rmId);
-				if (m) {
-					res.push({ type: "model", model: m, isRecent: true });
+			const count = recentModels.filter(rmId => models.some(x => x.key === rmId)).length;
+			if (count > 0) {
+				const isCollapsed = !!collapsedGroups["Recent"];
+				res.push({ type: "groupHeader", groupName: "Recent", isCollapsed, count });
+				if (!isCollapsed) {
+					recentModels.forEach(rmId => {
+						const m = models.find(x => x.key === rmId);
+						if (m) {
+							res.push({ type: "model", model: m, isRecent: true });
+						}
+					});
 				}
-			});
+			}
 		}
 
+		const addedGroups = new Set<string>();
 		filtered.forEach(m => {
-			res.push({ type: "model", model: m });
+			const group = getGroup(m.key);
+			if (group) {
+				if (search) {
+					res.push({ type: "model", model: m });
+				} else {
+					const count = groupCounts[group] ?? 0;
+					const isCollapsed = !!collapsedGroups[group];
+					if (!addedGroups.has(group)) {
+						res.push({ type: "groupHeader", groupName: group, isCollapsed, count });
+						addedGroups.add(group);
+					}
+					if (!isCollapsed) {
+						res.push({ type: "model", model: m });
+					}
+				}
+			} else {
+				res.push({ type: "model", model: m });
+			}
 		});
 
 		if (showCustomModelId) res.push({ type: "custom" });
 		return res;
-	}, [models, search, showCustomModelId, recentModels]);
+	}, [models, search, collapsedGroups, showCustomModelId, recentModels, getGroup, groupCounts]);
 
 	const [selected, setSelected] = useState(() => {
 		const idx = rows.findIndex((r) => r.type === "model" && r.model.key === currentModel);
@@ -240,11 +306,33 @@ export function ModelSelectorContent(
 		}
 		if (isCreatingCustomModel) return;
 
-		// Toggle Prefix (Alt + G -> key.meta && key.name === 'g')
-		if (key.meta && key.name === "g") {
+		// Alt + E (Expand All)
+		if (hasGroups && key.meta && !key.shift && (key.name === "e" || key.name === "E")) {
+			setCollapsedGroups({});
+			saveState(showPrefix, {});
+			return;
+		}
+
+		// Alt + C (Collapse All)
+		if (hasGroups && key.meta && !key.shift && (key.name === "c" || key.name === "C")) {
+			const allGroups: Record<string, boolean> = {};
+			models.forEach(m => {
+				const group = getGroup(m.key);
+				if (group) {
+					allGroups[group] = true;
+				}
+			});
+			if (models.length > 25 && recentModels.length > 0) allGroups["Recent"] = true;
+			setCollapsedGroups(allGroups);
+			saveState(showPrefix, allGroups);
+			return;
+		}
+
+		// Alt + P (Toggle prefix)
+		if (hasGroups && key.meta && !key.shift && (key.name === "p" || key.name === "P")) {
 			const next = !showPrefix;
 			setShowPrefix(next);
-			saveState(next);
+			saveState(next, collapsedGroups);
 			return;
 		}
 
@@ -256,6 +344,10 @@ export function ModelSelectorContent(
 			const row = rows[safeSelected];
 			if (row && row.type === "model") {
 				handleResolve(row.model.key);
+				return;
+			}
+			if (row && row.type === "groupHeader") {
+				handleToggleGroup(row.groupName);
 				return;
 			}
 			if (showCustomModelId && row && row.type === "custom") {
@@ -335,9 +427,13 @@ export function ModelSelectorContent(
 		);
 	}
 
+	const title = hasGroups
+		? `Select a Model from ${models.length} Models in ${groupsList.length} Groups`
+		: "Select Model";
+
 	return (
 		<box flexDirection="column" gap={1}>
-			<text>Select Model</text>
+			<text>{title}</text>
 
 			<ProviderRow providerName={currentProviderName} focused={onProvider} />
 
@@ -361,17 +457,25 @@ export function ModelSelectorContent(
 				dimmed={onProvider}
 				currentModel={currentModel}
 				onSelect={handleResolve}
-				showCustomModelId={showCustomModelId}
+				onToggleGroup={handleToggleGroup}
 				onCreateCustomModel={() => {
 					setIsCreatingCustomModel(true);
 					setCustomModelId("");
 					setCustomModelError("");
 				}}
 				showPrefix={showPrefix}
-				models={models}
+				getGroup={getGroup}
 			/>
-			<text fg="gray">↑/↓ navigate, Enter to select, Esc to go back</text>
-			<text fg="gray">Select Model (Alt+G to toggle prefix)</text>
+			{hasGroups ? (
+				<box flexDirection="column" gap={0}>
+					<text fg="gray">↑/↓ navigate, Enter to select, Esc to go back</text>
+					<text fg="gray">Alt+P: Prefix | Alt+E: Exp All | Alt+C: Coll All</text>
+				</box>
+			) : (
+				<box flexDirection="column" gap={0}>
+					<text fg="gray">↑/↓ navigate, Enter to select, Esc to go back</text>
+				</box>
+			)}
 		</box>
 	);
 }
@@ -473,16 +577,58 @@ export function ThinkingLevelContent(
 
 // -- Windowed list --
 
+// -- Windowed list --
+
+function GroupHeaderRow(props: {
+	groupName: string;
+	count: number;
+	isCollapsed: boolean;
+	isSelected: boolean;
+	dimmed?: boolean;
+	onToggle: () => void;
+}) {
+	const { groupName, count, isCollapsed, isSelected, dimmed, onToggle } = props;
+	const active = isSelected && !dimmed;
+	const bg = active
+		? palette.selection
+		: isSelected && dimmed
+			? "gray"
+			: undefined;
+	const indicator = isCollapsed ? "▶" : "▼";
+	return (
+		<box
+			paddingX={1}
+			flexDirection="row"
+			gap={1}
+			backgroundColor={bg}
+			onMouseDown={onToggle}
+			overflow="hidden"
+			height={1}
+		>
+			<text fg={isSelected ? palette.textOnSelection : "gray"} flexShrink={0}>
+				{isSelected ? "❯" : " "}
+			</text>
+			<text fg={isSelected ? palette.textOnSelection : "cyan"}>
+				{indicator} {groupName} ({count} models)
+			</text>
+		</box>
+	);
+}
+
 function ModelList(props: {
-	rows: ({ type: "model"; model: ModelOption; isRecent?: boolean } | { type: "custom" })[];
+	rows: (
+		| { type: "model"; model: ModelOption; isRecent?: boolean }
+		| { type: "groupHeader"; groupName: string; isCollapsed: boolean; count: number }
+		| { type: "custom" }
+	)[];
 	selected: number;
 	dimmed?: boolean;
 	currentModel: string;
 	onSelect: (key: string) => void;
-	showCustomModelId: boolean;
+	onToggleGroup: (groupName: string) => void;
 	onCreateCustomModel: () => void;
 	showPrefix: boolean;
-	models: ModelOption[];
+	getGroup: (modelKey: string) => string | undefined;
 }) {
 	const {
 		rows,
@@ -490,56 +636,16 @@ function ModelList(props: {
 		dimmed,
 		currentModel,
 		onSelect,
-		showCustomModelId,
+		onToggleGroup,
 		onCreateCustomModel,
 		showPrefix,
-		models,
+		getGroup,
 	} = props;
-
-	const groupCounts = useMemo(() => {
-		const counts: Record<string, number> = {};
-		models.forEach((m) => {
-			const parts = m.key.split("/");
-			if (parts.length > 1) {
-				const prefix = parts[0];
-				counts[prefix] = (counts[prefix] || 0) + 1;
-			}
-		});
-		return counts;
-	}, [models]);
-
-	const getGroup = (row: typeof rows[0]) => {
-		if (row.type !== "model") return undefined;
-		if (row.isRecent) return undefined;
-		const parts = row.model.key.split("/");
-		if (parts.length > 1) {
-			const prefix = parts[0];
-			if (groupCounts[prefix] > 1) {
-				return prefix;
-			}
-		}
-		return undefined;
-	};
 
 	if (rows.length <= MAX_VISIBLE) {
 		return (
 			<box flexDirection="column">
 				{rows.map((row, i) => {
-					let groupHeader: string | undefined;
-					if (row.type === "model") {
-						const group = getGroup(row);
-						if (group) {
-							if (i === 0) {
-								groupHeader = group;
-							} else {
-								const prevRow = rows[i - 1];
-								const prevGroup = getGroup(prevRow);
-								if (group !== prevGroup) {
-									groupHeader = group;
-								}
-							}
-						}
-					}
 					return row.type === "model" ? (
 						<ModelRow
 							key={row.isRecent ? `recent-${row.model.key}` : row.model.key}
@@ -547,9 +653,18 @@ function ModelList(props: {
 							isSelected={i === selected}
 							dimmed={dimmed}
 							isCurrent={row.model.key === currentModel}
-							groupHeader={groupHeader}
 							onSelect={onSelect}
 							showPrefix={showPrefix}
+						/>
+					) : row.type === "groupHeader" ? (
+						<GroupHeaderRow
+							key={`group-${row.groupName}`}
+							groupName={row.groupName}
+							count={row.count}
+							isCollapsed={row.isCollapsed}
+							isSelected={i === selected}
+							dimmed={dimmed}
+							onToggle={() => onToggleGroup(row.groupName)}
 						/>
 					) : (
 						<CreateCustomModelRow
@@ -580,40 +695,32 @@ function ModelList(props: {
 	const aboveCount = itemStart;
 	const belowCount = rows.length - (itemStart + itemSlots);
 
+	let currentGroupText = "";
+	if (showAbove && selected < rows.length) {
+		const selectedRow = rows[selected];
+		if (selectedRow && selectedRow.type === "model") {
+			const groupName = selectedRow.isRecent ? undefined : getGroup(selectedRow.model.key);
+			if (groupName) {
+				const groupFirstIndex = rows.findIndex(
+					(r) => r.type === "groupHeader" && r.groupName === groupName,
+				);
+				if (groupFirstIndex !== -1 && groupFirstIndex < itemStart) {
+					currentGroupText = ` | Current Group: ${groupName}`;
+				}
+			}
+		}
+	}
+
 	return (
 		<box flexDirection="column">
 			{showAbove && (
 				<box paddingX={1}>
 					<text fg="gray">
-						{"▲"} {aboveCount} more
+						{"▲"} {aboveCount} more{currentGroupText}
 					</text>
 				</box>
 			)}
 			{visible.map((row, i) => {
-				let groupHeader: string | undefined;
-				if (row.type === "model") {
-					const group = getGroup(row);
-					if (group) {
-						if (i === 0) {
-							if (itemStart === 0) {
-								groupHeader = group;
-							} else {
-								const prevRow = rows[itemStart - 1];
-								const prevGroup = getGroup(prevRow);
-								if (group !== prevGroup) {
-									groupHeader = group;
-								}
-							}
-						} else {
-							const prevRow = visible[i - 1];
-							const prevGroup = getGroup(prevRow);
-							if (group !== prevGroup) {
-								groupHeader = group;
-							}
-						}
-					}
-				}
-
 				return row.type === "model" ? (
 					<ModelRow
 						key={row.isRecent ? `recent-${row.model.key}` : row.model.key}
@@ -621,9 +728,18 @@ function ModelList(props: {
 						isSelected={itemStart + i === selected}
 						dimmed={dimmed}
 						isCurrent={row.model.key === currentModel}
-						groupHeader={groupHeader}
 						onSelect={onSelect}
 						showPrefix={showPrefix}
+					/>
+				) : row.type === "groupHeader" ? (
+					<GroupHeaderRow
+						key={`group-${row.groupName}`}
+						groupName={row.groupName}
+						count={row.count}
+						isCollapsed={row.isCollapsed}
+						isSelected={itemStart + i === selected}
+						dimmed={dimmed}
+						onToggle={() => onToggleGroup(row.groupName)}
 					/>
 				) : (
 					<CreateCustomModelRow
@@ -685,11 +801,10 @@ function ModelRow(props: {
 	isSelected: boolean;
 	dimmed?: boolean;
 	isCurrent: boolean;
-	groupHeader?: string;
 	showPrefix: boolean;
 	onSelect: (key: string) => void;
 }) {
-	const { model, isSelected, dimmed, isCurrent, groupHeader, showPrefix, onSelect } = props;
+	const { model, isSelected, dimmed, isCurrent, showPrefix, onSelect } = props;
 	const active = isSelected && !dimmed;
 	const bg = active
 		? palette.selection
@@ -706,43 +821,34 @@ function ModelRow(props: {
 	}
 	
 	return (
-		<box flexDirection="column">
-			{groupHeader && (
-				<box paddingX={1} marginTop={1}>
-					<text fg="cyan" bold>
-						{groupHeader}
-					</text>
-				</box>
-			)}
-			<box
-				paddingX={1}
-				flexDirection="row"
-				gap={1}
-				backgroundColor={bg}
-				onMouseDown={() => onSelect(model.key)}
-				overflow="hidden"
-				height={1}
-			>
+		<box
+			paddingX={1}
+			flexDirection="row"
+			gap={1}
+			backgroundColor={bg}
+			onMouseDown={() => onSelect(model.key)}
+			overflow="hidden"
+			height={1}
+		>
+			<text fg={isSelected ? palette.textOnSelection : "gray"} flexShrink={0}>
+				{isSelected ? "❯" : " "}
+			</text>
+			<text fg={isSelected ? palette.textOnSelection : undefined}>
+				{displayName}
+			</text>
+			{model.maxInputTokens && (
 				<text fg={isSelected ? palette.textOnSelection : "gray"} flexShrink={0}>
-					{isSelected ? "❯" : " "}
+					{formatTokenCount(model.maxInputTokens)}
 				</text>
-				<text fg={isSelected ? palette.textOnSelection : undefined}>
-					{displayName}
+			)}
+			{isCurrent && (
+				<text
+					fg={isSelected ? palette.textOnSelection : palette.success}
+					flexShrink={0}
+				>
+					(current)
 				</text>
-				{model.maxInputTokens && (
-					<text fg={isSelected ? palette.textOnSelection : "gray"} flexShrink={0}>
-						{formatTokenCount(model.maxInputTokens)}
-					</text>
-				)}
-				{isCurrent && (
-					<text
-						fg={isSelected ? palette.textOnSelection : palette.success}
-						flexShrink={0}
-					>
-						(current)
-					</text>
-				)}
-			</box>
+			)}
 		</box>
 	);
 }
