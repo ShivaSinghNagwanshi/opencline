@@ -271,6 +271,7 @@ export const OpenAICompatibleProvider = ({
 					</label>
 					<GroupedModelDropdown
 						models={availableOpenAiModels}
+						onRefresh={() => refreshOpenAiModels(config?.baseUrl, latestOpenAiApiKeyRef.current)}
 						onSelect={(modelId) => {
 							if (modelId === "__custom__") {
 								setIsCustomOpenAiModelEntryVisible(true)
@@ -280,6 +281,7 @@ export const OpenAICompatibleProvider = ({
 							setIsCustomOpenAiModelEntryVisible(false)
 							handleOpenAiModelSelection(modelId)
 						}}
+						refreshing={isRefreshingOpenAiModels}
 						selectedModelId={selectedModelId || ""}
 					/>
 

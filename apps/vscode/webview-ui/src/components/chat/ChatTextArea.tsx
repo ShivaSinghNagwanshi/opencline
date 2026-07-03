@@ -14,11 +14,15 @@ import ContextMenu from "@/components/chat/ContextMenu"
 import { CHAT_CONSTANTS } from "@/components/chat/chat-view/constants"
 import SlashCommandMenu from "@/components/chat/SlashCommandMenu"
 import Thumbnails from "@/components/common/Thumbnails"
+import { GroupedModelDropdown } from "@/components/settings/providers/GroupedModelDropdown"
 import { getModeSpecificFields } from "@/components/settings/utils/providerUtils"
+import { useApiConfigurationHandlers } from "@/components/settings/utils/useApiConfigurationHandlers"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { usePlatform } from "@/context/PlatformContext"
 import { useNormalizedApiConfiguration } from "@/hooks/useNormalizedApiConfiguration"
+import { useProviderConfig } from "@/hooks/useProviderConfig"
+import { useProviderModels } from "@/hooks/useProviderModels"
 import { cn } from "@/lib/utils"
 import { FileServiceClient, StateServiceClient } from "@/services/grpc-client"
 import {
@@ -92,7 +96,8 @@ interface GitCommit {
 	description: string
 }
 
-const PLAN_MODE_COLOR = "var(--vscode-activityWarningBadge-background)"
+const PLAN_MODE_COLOR =
+	"var(--vscode-activityWarningBadge-background, var(--vscode-editorWarning-foreground, var(--vscode-charts-yellow, #e5c07b)))"
 const ACT_MODE_COLOR = "var(--vscode-focusBorder)"
 
 const SwitchContainer = styled.div<{ disabled: boolean }>`
@@ -137,6 +142,80 @@ const ButtonContainer = styled.div`
 	white-space: nowrap;
 	min-width: 0;
 	width: 100%;
+`
+
+const PopoverContainer = styled.div`
+	position: absolute;
+	bottom: calc(100% + 8px);
+	left: 0;
+	width: 260px;
+	max-height: 350px;
+	background-color: var(--vscode-dropdown-background, var(--vscode-editor-background, #1e1e1e));
+	border: 1px solid var(--vscode-dropdown-border, var(--vscode-widget-border, rgba(128, 128, 128, 0.2)));
+	border-radius: 6px;
+	z-index: 2000;
+	box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.25), 0 4px 16px rgba(0, 0, 0, 0.25);
+	display: flex;
+	flex-direction: column;
+	overflow: hidden;
+	animation: slideUp 0.12s cubic-bezier(0.16, 1, 0.3, 1);
+
+	@keyframes slideUp {
+		from {
+			transform: translateY(4px);
+			opacity: 0;
+		}
+		to {
+			transform: translateY(0);
+			opacity: 1;
+		}
+	}
+`
+
+const PopoverHeader = styled.div`
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	padding: 6px 10px;
+	background-color: var(--vscode-editor-background);
+	border-bottom: 1px solid var(--vscode-dropdown-border, var(--vscode-widget-border, rgba(128, 128, 128, 0.15)));
+`
+
+const PopoverTitle = styled.span`
+	font-weight: 600;
+	font-size: 10px;
+	text-transform: uppercase;
+	letter-spacing: 0.5px;
+	color: var(--vscode-descriptionForeground, #8c8c8c);
+`
+
+const CloseButton = styled.button`
+	background: transparent;
+	border: none;
+	color: var(--vscode-foreground, #cccccc);
+	cursor: pointer;
+	padding: 2px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	opacity: 0.7;
+
+	&:hover {
+		opacity: 1;
+	}
+`
+
+const PopoverContentArea = styled.div`
+	overflow-y: auto;
+	flex: 1;
+`
+
+const LoadingPlaceholder = styled.div`
+	padding: 16px;
+	text-align: center;
+	color: var(--vscode-descriptionForeground, #8c8c8c);
+	font-size: var(--vscode-font-size, 13px);
+	font-family: var(--vscode-font-family, sans-serif);
 `
 
 const ModelContainer = styled.div`
@@ -227,6 +306,32 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 		} = useExtensionState()
 		const [isTextAreaFocused, setIsTextAreaFocused] = useState(false)
 		const [isDraggingOver, setIsDraggingOver] = useState(false)
+		const [isModelSelectorOpen, setIsModelSelectorOpen] = useState(false)
+		const popoverRef = useRef<HTMLDivElement>(null)
+
+		const { selectedProvider, selectedModelId } = useNormalizedApiConfiguration(mode)
+		const { models: providerModels, isLoading: isModelsLoading, refresh: refreshModels } = useProviderModels(selectedProvider)
+		const { commitSelection } = useProviderConfig(selectedProvider)
+		const { handleModeFieldChange, handleModeFieldsChange } = useApiConfigurationHandlers()
+
+		const availableModels = useMemo(() => Object.keys(providerModels), [providerModels])
+
+		useEffect(() => {
+			if (!isModelSelectorOpen) return
+			const handleClickOutside = (event: MouseEvent) => {
+				if (popoverRef.current && !popoverRef.current.contains(event.target as Node)) {
+					setIsModelSelectorOpen(false)
+				}
+			}
+			document.addEventListener("mousedown", handleClickOutside)
+			return () => document.removeEventListener("mousedown", handleClickOutside)
+		}, [isModelSelectorOpen])
+
+		useEffect(() => {
+			if (isModelSelectorOpen) {
+				refreshModels().catch(console.error)
+			}
+		}, [isModelSelectorOpen, refreshModels])
 		const [gitCommits, setGitCommits] = useState<GitCommit[]>([])
 		const [showSlashCommandsMenu, setShowSlashCommandsMenu] = useState(false)
 		const [selectedSlashCommandsIndex, setSelectedSlashCommandsIndex] = useState(0)
@@ -259,7 +364,6 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 		const [fileSearchResults, setFileSearchResults] = useState<SearchResult[]>([])
 		const [searchLoading, setSearchLoading] = useState(false)
 		const [, metaKeyChar] = useMetaKeyDetection(platform)
-		const { selectedProvider, selectedModelId } = useNormalizedApiConfiguration(mode)
 
 		// Fetch git commits when Git is selected or when typing a hash
 		useEffect(() => {
@@ -1095,8 +1199,48 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 			updateHighlights()
 		}, [inputValue, handleInputChange, updateHighlights])
 
-		const handleModelButtonClick = () => {
-			navigateToSettingsModelPicker({ targetSection: "api-config" })
+		const handleModelButtonClick = (e: React.MouseEvent) => {
+			e.preventDefault()
+			e.stopPropagation()
+			setIsModelSelectorOpen((prev) => !prev)
+		}
+
+		const handleModelSelect = async (modelId: string) => {
+			if (modelId === "__custom__") {
+				navigateToSettingsModelPicker({ targetSection: "api-config" })
+				setIsModelSelectorOpen(false)
+				return
+			}
+			const modelInfo = providerModels[modelId]
+			if (modelInfo) {
+				try {
+					await commitSelection(mode, {
+						providerId: selectedProvider,
+						modelId,
+						modelInfo,
+					})
+
+					// Also sync legacy provider-specific fields
+					if (selectedProvider === "openai") {
+						await handleModeFieldChange({ plan: "planModeOpenAiModelId", act: "actModeOpenAiModelId" }, modelId, mode)
+					} else if (selectedProvider === "oca") {
+						await handleModeFieldsChange(
+							{
+								ocaModelId: { plan: "planModeOcaModelId", act: "actModeOcaModelId" },
+								ocaModelInfo: { plan: "planModeOcaModelInfo", act: "actModeOcaModelInfo" },
+							},
+							{
+								ocaModelId: modelId,
+								ocaModelInfo: modelInfo,
+							},
+							mode,
+						)
+					}
+				} catch (error) {
+					console.error("Failed to commit model selection:", error)
+				}
+			}
+			setIsModelSelectorOpen(false)
 		}
 
 		// Get model display name
@@ -1614,10 +1758,36 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 										onClick={handleModelButtonClick}
 										role="button"
 										tabIndex={0}
-										title="Open API Settings">
+										title="Change Model">
 										<ModelButtonContent className="text-xs">{modelDisplayName}</ModelButtonContent>
 									</ModelDisplayButton>
 								</ModelButtonWrapper>
+								{isModelSelectorOpen && (
+									<PopoverContainer ref={popoverRef}>
+										<PopoverHeader>
+											<PopoverTitle>Select Model</PopoverTitle>
+											<CloseButton onClick={() => setIsModelSelectorOpen(false)}>
+												<span className="codicon codicon-close" />
+											</CloseButton>
+										</PopoverHeader>
+										<PopoverContentArea>
+											{isModelsLoading ? (
+												<LoadingPlaceholder>Loading models...</LoadingPlaceholder>
+											) : availableModels.length === 0 ? (
+												<LoadingPlaceholder>No models found.</LoadingPlaceholder>
+											) : (
+												<GroupedModelDropdown
+													isAlwaysOpen={true}
+													models={availableModels}
+													onRefresh={refreshModels}
+													onSelect={handleModelSelect}
+													refreshing={isModelsLoading}
+													selectedModelId={selectedModelId || ""}
+												/>
+											)}
+										</PopoverContentArea>
+									</PopoverContainer>
+								)}
 							</ModelContainer>
 						</ButtonGroup>
 					</div>
